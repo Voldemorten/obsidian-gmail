@@ -14,19 +14,24 @@ turndown.remove(["style", "script"]);
 
 // Converting HTML runs on Obsidian's main thread. The build makes turndown's
 // known quadratic steps linear (scripts/linear-turndown.mjs); the cap bounds
-// whatever is left. Gmail itself clips bodies at 102 KB.
-const MAX_HTML_CHARS = 256_000;
+// what is left, chiefly Chromium's own parser on deeply nested HTML (2.6 s at
+// 128 KB). 102 KB is where Gmail's web view clips a message, so senders
+// already keep their HTML under it.
+const MAX_HTML_CHARS = 102_000;
+// Nested quotes and lists re-prefix every inner line, so a small crafted body
+// can expand to a note of many MB.
+const MAX_MARKDOWN_CHARS = 10 * MAX_HTML_CHARS;
 
-function htmlToMarkdown(html: string, fallback: string): string {
-	if (html.length > MAX_HTML_CHARS) {
-		return `*(HTML body over ${MAX_HTML_CHARS / 1000} KB; showing the plain-text part.)*\n\n${fallback.trim()}`;
-	}
+export function htmlToMarkdown(html: string, fallback: string): string {
+	const plain = (why: string) => `*(${why}; showing the plain-text part.)*\n\n${fallback.trim()}`;
+	if (html.length > MAX_HTML_CHARS) return plain(`HTML body over ${MAX_HTML_CHARS / 1000} KB`);
 	try {
-		return turndown.turndown(html);
+		const md = turndown.turndown(html);
+		return md.length > MAX_MARKDOWN_CHARS ? plain("HTML body expands to an oversized note") : md;
 	} catch (e) {
 		// Deeply nested HTML overflows turndown's recursion; keep the note.
 		log("HTML conversion failed; using the plain-text part:", e);
-		return `*(HTML body could not be converted; showing the plain-text part.)*\n\n${fallback.trim()}`;
+		return plain("HTML body could not be converted");
 	}
 }
 

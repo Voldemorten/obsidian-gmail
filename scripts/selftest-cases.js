@@ -3,7 +3,7 @@ import assert from "assert/strict";
 import * as http from "http";
 import TurndownService from "turndown";
 import { TFile, TFolder } from "obsidian";
-import { yamlScalar, looksHtml, sanitizeFileName, shortId, NoteWriter } from "../src/notes";
+import { yamlScalar, looksHtml, sanitizeFileName, shortId, htmlToMarkdown, NoteWriter } from "../src/notes";
 import { interactiveLogin } from "../src/auth";
 import { GmailClient, GmailError } from "../src/gmail";
 import { SyncEngine } from "../src/sync";
@@ -157,6 +157,15 @@ export async function run() {
 		];
 		// Unpatched under Node: 1.9 to 4.7 s each (the <ol> case took 36 s in Chromium).
 		for (const p of payloads) assert.ok(timed(() => t.turndown(p)) < 500, `slow on ${JSON.stringify(p.slice(0, 12))}`);
+	});
+
+	await check("oversized or exploding HTML falls back to the plain-text part", () => {
+		assert.equal(htmlToMarkdown("<p>Hi <b>there</b></p>", "plain"), "Hi **there**");
+		assert.match(htmlToMarkdown("<p>" + "a".repeat(103000) + "</p>", "plain"), /over 102 KB[\s\S]*\n\nplain$/);
+		// 60 nested quotes re-prefix each of 18,000 lines: about 91 KB in, 2.2 MB out.
+		const bomb = "<blockquote>".repeat(60) + "a<br>".repeat(18000);
+		assert.ok(bomb.length < 102000);
+		assert.match(htmlToMarkdown(bomb, "plain"), /oversized note[\s\S]*\n\nplain$/);
 	});
 
 	await check("looksHtml matches the old regex and is linear", () => {
