@@ -11,6 +11,18 @@ const turndown = new TurndownService({
 // Drop noisy signature/style cruft.
 turndown.remove(["style", "script"]);
 
+// Converting HTML runs on Obsidian's main thread, and turndown still has
+// superlinear paths (list numbering). Gmail itself clips bodies at 102 KB, so
+// larger HTML falls back to the plain-text part.
+const MAX_HTML_CHARS = 256_000;
+
+function htmlToMarkdown(html: string, fallback: string): string {
+	if (html.length > MAX_HTML_CHARS) {
+		return `*(HTML body over ${MAX_HTML_CHARS / 1000} KB; showing the plain-text part.)*\n\n${fallback.trim()}`;
+	}
+	return turndown.turndown(html);
+}
+
 export class NoteWriter {
 	constructor(private app: App, private account: AccountSettings) {}
 
@@ -147,9 +159,8 @@ export class NoteWriter {
 			? `${ev.startIso.slice(0, 10)} (all day)`
 			: `${fmtLocal(ev.startIso)} – ${fmtLocal(ev.endIso)}`;
 
-		const bodyMd = looksHtml(ev.description ?? "")
-			? turndown.turndown(ev.description ?? "")
-			: (ev.description ?? "").trim();
+		const description = ev.description ?? "";
+		const bodyMd = looksHtml(description) ? htmlToMarkdown(description, description) : description.trim();
 
 		const lines: string[] = [
 			yaml(fm),
@@ -193,7 +204,7 @@ export class NoteWriter {
 		};
 
 		let bodyMd = "";
-		if (msg.bodyHtml) bodyMd = turndown.turndown(msg.bodyHtml);
+		if (msg.bodyHtml) bodyMd = htmlToMarkdown(msg.bodyHtml, msg.bodyText || msg.snippet || "");
 		else bodyMd = (msg.bodyText || msg.snippet || "").trim();
 
 		const toLine = msg.to.map(personDisplay).join(", ") || "—";
@@ -283,8 +294,10 @@ function personDisplay(p: Person): string {
 	return p.email || p.name || "Unknown";
 }
 
-function looksHtml(s: string): boolean {
-	return /<[a-z][\s\S]*>/i.test(s);
+export function looksHtml(s: string): boolean {
+	// Linear on purpose: /<[a-z][\s\S]*>/ backtracks quadratically on "<a<a<a...".
+	const open = s.search(/<[a-z]/i);
+	return open >= 0 && s.indexOf(">", open) > open;
 }
 
 /** Formats a UTC ISO string as a local, human-readable datetime. */
