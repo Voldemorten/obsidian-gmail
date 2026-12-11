@@ -478,11 +478,11 @@ export class SyncEngine {
 	 * left the label in the gap are the folder's refs Gmail no longer lists.
 	 * Gmail reads after: as midnight Pacific, so a ref dated (UTC) on or before
 	 * the cutoff day may be missing only because of that filter; those stay. A folder
-	 * another enabled label also writes into is skipped: its refs are not all ours.
+	 * another label (enabled or not) writes into is skipped: its refs are not all ours.
 	 */
 	private unlistedIds(mapping: LabelMapping, vaultSubfolder: string, listed: Set<string>, cutoff: string | null): string[] {
 		const shared = this.account.labels.some(
-			(m) => m !== mapping && m.enabled && vaultSubfolderFor(m) === vaultSubfolder,
+			(m) => m !== mapping && vaultSubfolderFor(m) === vaultSubfolder,
 		);
 		if (shared) return [];
 		const ids: string[] = [];

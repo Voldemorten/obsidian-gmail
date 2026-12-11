@@ -298,6 +298,8 @@ export async function run() {
 		];
 		const { sync, account } = engine(labels, state);
 		await sync.syncAll();
+		// Turning Receipts off keeps its notes in Mail; they are still not INBOX's to remove.
+		labels[1].enabled = false;
 		state.expired = true;
 		await sync.syncAll();
 		const ids = Object.values(account.threads).flatMap((t) => t.messages.map((m) => m.id)).sort();
