@@ -1,7 +1,8 @@
-import { App, normalizePath, TFile, TFolder } from "obsidian";
+import { execFile } from "child_process";
+import { App, FileSystemAdapter, normalizePath, Platform, TFile, TFolder } from "obsidian";
 import TurndownService from "turndown";
 import { AccountSettings, CalEvent, MailMessage, Person, ThreadEntry, ThreadMessageRef } from "./types";
-import { log } from "./log";
+import { log, logError } from "./log";
 
 const turndown = new TurndownService({
 	headingStyle: "atx",
@@ -289,6 +290,8 @@ export class NoteWriter {
 		const path = normalizePath(`${dir}/${sanitizeFileName(name)}`);
 		if (!this.app.vault.getAbstractFileByPath(path)) {
 			await this.app.vault.createBinary(path, bytes);
+			const adapter = this.app.vault.adapter;
+			if (Platform.isMacOS && adapter instanceof FileSystemAdapter) markQuarantined(adapter.getFullPath(path));
 		}
 		return path;
 	}
@@ -333,8 +336,26 @@ function slug(s: string): string {
 		.trim();
 }
 
-function sanitizeFileName(s: string): string {
-	return s.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) || "attachment";
+export function sanitizeFileName(s: string): string {
+	// Control and format characters (U+202E and friends) can disguise the real
+	// extension in Finder; "." and ".." would name a folder, not a file.
+	const clean = s.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]/gu, "_").replace(/^\.{1,2}$/, "_");
+	if (clean.length <= 120) return clean || "attachment";
+	// Truncate the stem, not the extension, so the file keeps its real type.
+	const dot = clean.lastIndexOf(".");
+	const ext = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : "";
+	return clean.slice(0, 120 - ext.length) + ext;
+}
+
+/**
+ * Sets the mark Mail and browsers put on downloaded files, so macOS warns and
+ * Gatekeeper checks before a stranger's attachment opens from the vault.
+ */
+function markQuarantined(fullPath: string): void {
+	const value = `0081;${Math.floor(Date.now() / 1000).toString(16)};Gmail Mailbox;`;
+	execFile("/usr/bin/xattr", ["-w", "com.apple.quarantine", value, fullPath], (err) => {
+		if (err) logError("Could not mark attachment as downloaded:", fullPath, err);
+	});
 }
 
 export function shortId(id: string): string {

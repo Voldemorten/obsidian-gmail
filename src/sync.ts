@@ -397,19 +397,20 @@ export class SyncEngine {
 		attachments: { attachmentId: string; filename: string; size: number }[],
 		report: SyncReport,
 	): Promise<void> {
-		try {
-			const limit = this.account.maxAttachmentMB * 1024 * 1024;
-			for (const a of attachments) {
-				if (!a.attachmentId) continue;
-				if (limit > 0 && a.size > limit) {
-					log(`Skipping oversized attachment ${a.filename} (${a.size} bytes).`);
-					continue;
-				}
+		const limit = this.account.maxAttachmentMB * 1024 * 1024;
+		for (const a of attachments) {
+			if (!a.attachmentId) continue;
+			if (limit > 0 && a.size > limit) {
+				log(`Skipping oversized attachment ${a.filename} (${a.size} bytes).`);
+				continue;
+			}
+			// One failed attachment must not drop the rest of the message's.
+			try {
 				const bytes = await this.gmail.getAttachment(messageId, a.attachmentId);
 				await this.notes.writeAttachment(vaultSubfolder, messageId, a.filename, bytes);
+			} catch (e) {
+				report.errors.push(`Attachment "${a.filename}" of "${messageId}": ${(e as Error).message}`);
 			}
-		} catch (e) {
-			report.errors.push(`Attachments for "${messageId}": ${(e as Error).message}`);
 		}
 	}
 
