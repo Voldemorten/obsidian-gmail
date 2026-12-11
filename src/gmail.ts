@@ -1,5 +1,5 @@
 import { requestUrl, RequestUrlResponse } from "obsidian";
-import { interactiveLogin, refreshAccessToken, TokenSet } from "./auth";
+import { interactiveLogin, refreshAccessToken, revokeToken, TokenSet } from "./auth";
 import {
 	AccountSettings,
 	CalEvent,
@@ -117,11 +117,24 @@ export class GmailClient {
 		log(`Interactive login complete (${this.account.displayName}).`);
 	}
 
-	async logout(): Promise<void> {
+	/**
+	 * Forgets the tokens locally, then revokes them at Google. Returns false
+	 * when Google did not confirm the revoke; the account is signed out either way.
+	 */
+	async logout(): Promise<boolean> {
+		const refreshToken = this.account.refreshToken;
 		this.token = null;
 		this.labelCache = null;
 		this.account.refreshToken = null;
 		await this.onTokens(null);
+		if (!refreshToken) return true;
+		try {
+			await revokeToken(refreshToken);
+			return true;
+		} catch (e) {
+			logError(`Revoking access failed (${this.account.displayName}):`, e);
+			return false;
+		}
 	}
 
 	private async accessToken(): Promise<string> {

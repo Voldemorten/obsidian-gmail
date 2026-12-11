@@ -24,6 +24,7 @@ interface TokenResponse {
 
 const AUTHORIZE_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+const REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
 
 function base64url(buf: Buffer): string {
 	return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -159,6 +160,27 @@ export async function refreshAccessToken(
 	// Google does not return the refresh token on a refresh; preserve the stored one.
 	if (!tokens.refreshToken) tokens.refreshToken = refreshToken;
 	return tokens;
+}
+
+/**
+ * Revokes the grant behind a refresh token at Google, so a copy of the token
+ * left in a backup or an old data.json stops working. Google answers 400
+ * invalid_token when it is already revoked or expired, which is fine here.
+ */
+export async function revokeToken(token: string): Promise<void> {
+	const resp = await withTimeout(
+		requestUrl({
+			url: `${REVOKE_ENDPOINT}?${new URLSearchParams({ token }).toString()}`,
+			method: "POST",
+			contentType: "application/x-www-form-urlencoded",
+			throw: false,
+		}),
+		30_000,
+		"Revoke endpoint",
+	);
+	if (resp.status !== 200 && resp.status !== 400) {
+		throw new Error(`Revoke endpoint returned ${resp.status}`);
+	}
 }
 
 async function exchange(body: URLSearchParams): Promise<TokenSet> {
