@@ -55,28 +55,35 @@ export async function interactiveLogin(
 	const { code, redirectUri } = await new Promise<{ code: string; redirectUri: string }>(
 		(resolve, reject) => {
 			const server = http.createServer((req, res) => {
+				// Any local process can reach this port, so only a request carrying
+				// this login's random state may settle it. Everything else gets an
+				// answer and the listener keeps waiting for Google's redirect.
+				let url: URL;
 				try {
-					const url = new URL(req.url ?? "/", "http://127.0.0.1");
-					if (url.pathname !== "/") {
-						res.writeHead(404);
-						res.end();
-						return;
-					}
-					const returnedState = url.searchParams.get("state");
-					const err = url.searchParams.get("error");
-					const code = url.searchParams.get("code");
-
+					url = new URL(req.url ?? "/", "http://127.0.0.1");
+				} catch {
+					res.writeHead(400);
+					res.end();
+					return;
+				}
+				if (url.pathname !== "/") {
+					res.writeHead(404);
+					res.end();
+					return;
+				}
+				if (url.searchParams.get("state") !== state) {
+					res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+					res.end(htmlPage("Login failed", "This request does not belong to the current sign-in."));
+					return;
+				}
+				const err = url.searchParams.get("error");
+				const code = url.searchParams.get("code");
+				try {
 					res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 					if (err) {
 						res.end(htmlPage("Login failed", url.searchParams.get("error_description") || err));
 						cleanup();
 						reject(new Error(`${err}: ${url.searchParams.get("error_description") ?? ""}`));
-						return;
-					}
-					if (returnedState !== state) {
-						res.end(htmlPage("Login failed", "State mismatch — possible CSRF. Try again."));
-						cleanup();
-						reject(new Error("OAuth state mismatch."));
 						return;
 					}
 					if (!code) {
