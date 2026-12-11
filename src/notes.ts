@@ -113,6 +113,16 @@ export class NoteWriter {
 		}
 	}
 
+	/** Trashes the folder writeAttachment made for a message, if present. */
+	async deleteAttachments(vaultSubfolder: string, messageId: string): Promise<void> {
+		const dir = normalizePath(`${this.root}/${vaultSubfolder}/_attachments/${shortId(messageId)}`);
+		const f = this.app.vault.getAbstractFileByPath(dir);
+		if (f instanceof TFolder) {
+			await this.app.fileManager.trashFile(f);
+			log("Trashed removed message attachments:", dir);
+		}
+	}
+
 	/**
 	 * Writes (or overwrites) a meeting note. `relatedNotes` are vault-relative
 	 * paths of email notes to cross-link. Returns the note path.
@@ -327,7 +337,7 @@ function sanitizeFileName(s: string): string {
 	return s.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) || "attachment";
 }
 
-function shortId(id: string): string {
+export function shortId(id: string): string {
 	// FNV-1a 32-bit hash of the FULL id → base36. Hashing the whole id (rather
 	// than a suffix slice) yields a stable, collision-resistant filename token.
 	let h = 0x811c9dc5;
