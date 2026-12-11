@@ -92,6 +92,7 @@ export interface HistoryResult {
 export class GmailClient {
 	private token: TokenSet | null = null;
 	private labelCache: GmailLabel[] | null = null;
+	private loginAbort: AbortController | null = null;
 
 	constructor(
 		private settings: PluginSettings,
@@ -106,15 +107,27 @@ export class GmailClient {
 
 	/** Interactive sign-in; stores the refresh token on the account. */
 	async login(): Promise<void> {
-		const tokens = await interactiveLogin(
-			this.settings.clientId,
-			this.settings.clientSecret,
-			this.openBrowser,
-		);
+		this.loginAbort = new AbortController();
+		let tokens: TokenSet;
+		try {
+			tokens = await interactiveLogin(
+				this.settings.clientId,
+				this.settings.clientSecret,
+				this.openBrowser,
+				this.loginAbort.signal,
+			);
+		} finally {
+			this.loginAbort = null;
+		}
 		this.token = tokens;
 		this.account.refreshToken = tokens.refreshToken;
 		await this.onTokens(tokens.refreshToken);
 		log(`Interactive login complete (${this.account.displayName}).`);
+	}
+
+	/** Ends a pending interactive sign-in, e.g. when the plugin unloads. */
+	cancelLogin(): void {
+		this.loginAbort?.abort();
 	}
 
 	/**
@@ -141,19 +154,21 @@ export class GmailClient {
 		if (this.token && this.token.expiresAt - 60_000 > Date.now()) {
 			return this.token.accessToken;
 		}
-		if (!this.account.refreshToken) {
+		const used = this.account.refreshToken;
+		if (!used) {
 			throw new Error(
 				`Account "${this.account.displayName}" is not signed in. Open the plugin settings and connect it.`,
 			);
 		}
 		log(`Refreshing access token (${this.account.displayName}).`);
-		const tokens = await refreshAccessToken(
-			this.settings.clientId,
-			this.settings.clientSecret,
-			this.account.refreshToken,
-		);
+		const tokens = await refreshAccessToken(this.settings.clientId, this.settings.clientSecret, used);
+		// A Disconnect or Reconnect during the refresh wins: drop this result
+		// instead of writing the old refresh token back.
+		if (this.account.refreshToken !== used) {
+			throw new Error(`Account "${this.account.displayName}" was disconnected or reconnected during sync.`);
+		}
 		this.token = tokens;
-		if (tokens.refreshToken && tokens.refreshToken !== this.account.refreshToken) {
+		if (tokens.refreshToken && tokens.refreshToken !== used) {
 			this.account.refreshToken = tokens.refreshToken;
 			await this.onTokens(tokens.refreshToken);
 		}

@@ -46,6 +46,7 @@ export async function interactiveLogin(
 	clientId: string,
 	clientSecret: string,
 	openBrowser: (url: string) => void,
+	signal?: AbortSignal,
 ): Promise<TokenSet> {
 	if (!clientId) throw new Error("Client ID is not configured.");
 	const { verifier, challenge } = makePkce();
@@ -109,6 +110,15 @@ export async function interactiveLogin(
 				window.clearTimeout(timeout);
 				reject(e instanceof Error ? e : new Error(String(e)));
 			});
+
+			signal?.addEventListener(
+				"abort",
+				() => {
+					cleanup();
+					reject(new Error("Sign-in cancelled."));
+				},
+				{ once: true },
+			);
 
 			// Bind to a random free port on loopback only.
 			server.listen(0, "127.0.0.1", () => {
