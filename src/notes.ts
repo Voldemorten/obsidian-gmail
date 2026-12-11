@@ -12,16 +12,22 @@ const turndown = new TurndownService({
 // Drop noisy signature/style cruft.
 turndown.remove(["style", "script"]);
 
-// Converting HTML runs on Obsidian's main thread, and turndown still has
-// superlinear paths (list numbering). Gmail itself clips bodies at 102 KB, so
-// larger HTML falls back to the plain-text part.
+// Converting HTML runs on Obsidian's main thread. The build makes turndown's
+// known quadratic steps linear (scripts/linear-turndown.mjs); the cap bounds
+// whatever is left. Gmail itself clips bodies at 102 KB.
 const MAX_HTML_CHARS = 256_000;
 
 function htmlToMarkdown(html: string, fallback: string): string {
 	if (html.length > MAX_HTML_CHARS) {
 		return `*(HTML body over ${MAX_HTML_CHARS / 1000} KB; showing the plain-text part.)*\n\n${fallback.trim()}`;
 	}
-	return turndown.turndown(html);
+	try {
+		return turndown.turndown(html);
+	} catch (e) {
+		// Deeply nested HTML overflows turndown's recursion; keep the note.
+		log("HTML conversion failed; using the plain-text part:", e);
+		return `*(HTML body could not be converted; showing the plain-text part.)*\n\n${fallback.trim()}`;
+	}
 }
 
 export class NoteWriter {

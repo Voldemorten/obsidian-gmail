@@ -130,7 +130,9 @@ export async function run() {
 		const patched = makeTurndown(TurndownService);
 		const reference = makeTurndown(globalThis.__referenceTurndown);
 		const parts = [" ", "  ", "\u00a0", "&nbsp;", "\t", "\n", "\u2003", "a", "b c", "`", "``x", "<p>", "</p>",
-			"<pre>", "</pre>", "<code>", "</code>", "<br>", "<b>", "</b>", "<span>", "</span>", "<li>", "<ul>", "</ul>"];
+			"<pre>", "</pre>", "<code>", "</code>", "<br>", "<b>", "</b>", "<span>", "</span>", "<li>", "<ul>", "</ul>",
+			"<ol>", '<ol start="3">', "</ol>", "<div>", "</div>", "<h1>", "</h1>", "<hr>", "<blockquote>", "</blockquote>",
+			"<table><tr><td>", "</td></tr></table>", "\n\n\n", "<img src=x>", "<a href=h>", "</a>"];
 		const r = rng(42);
 		for (let i = 0; i < 4000; i++) {
 			let html = "";
@@ -148,8 +150,12 @@ export async function run() {
 			"<pre>a" + " ".repeat(n) + "\u00a0</pre>",
 			"<pre>a" + " ".repeat(n) + "b</pre>",
 			"<p>x<code><br>" + "a".repeat(n) + "</code></p>",
+			// Many siblings: joining and <ol> numbering were quadratic.
+			"<ol>" + "<li>a".repeat(51000) + "</ol>",
+			"a<br>".repeat(50000),
+			"<ul>" + "<li>a".repeat(60000) + "</ul>",
 		];
-		// Unpatched, each took 1.9 to 2.8 s at this size in the audit.
+		// Unpatched under Node: 1.9 to 4.7 s each (the <ol> case took 36 s in Chromium).
 		for (const p of payloads) assert.ok(timed(() => t.turndown(p)) < 500, `slow on ${JSON.stringify(p.slice(0, 12))}`);
 	});
 
