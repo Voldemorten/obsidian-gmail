@@ -476,7 +476,8 @@ export class SyncEngine {
 	/**
 	 * After a full listing replaces an expired history cursor, the messages that
 	 * left the label in the gap are the folder's refs Gmail no longer lists.
-	 * Refs on or before the cutoff day were never listed, so they stay. A folder
+	 * Gmail reads after: as midnight Pacific, so a ref dated (UTC) on or before
+	 * the cutoff day may be missing only because of that filter; those stay. A folder
 	 * another enabled label also writes into is skipped: its refs are not all ours.
 	 */
 	private unlistedIds(mapping: LabelMapping, vaultSubfolder: string, listed: Set<string>, cutoff: string | null): string[] {
