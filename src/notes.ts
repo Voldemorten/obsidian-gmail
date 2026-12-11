@@ -353,12 +353,13 @@ function yaml(obj: Record<string, unknown>): string {
 	return lines.join("\n");
 }
 
-function yamlScalar(v: unknown): string {
+export function yamlScalar(v: unknown): string {
 	if (typeof v === "boolean" || typeof v === "number") return String(v);
-	const s = String(v ?? "");
-	if (s === "") return '""';
-	if (/[:#[\]{}",&*!|>'%@`]/.test(s) || /^\s|\s$/.test(s)) {
-		return `"${s.replace(/"/g, '\\"')}"`;
-	}
-	return s;
+	// Sender text is untrusted, so always double-quote. A JSON string is a valid
+	// YAML double-quoted scalar; also escape what JSON leaves raw but YAML
+	// rejects (DEL, C1) or reads as a line break (U+2028/2029).
+	return JSON.stringify(String(v ?? "")).replace(
+		/[\u007f-\u009f\u2028\u2029\ufffe\uffff]/g,
+		(c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+	);
 }
