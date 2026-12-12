@@ -24,6 +24,7 @@ interface TokenResponse {
 
 const AUTHORIZE_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
+const REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
 
 function base64url(buf: Buffer): string {
 	return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -45,6 +46,7 @@ export async function interactiveLogin(
 	clientId: string,
 	clientSecret: string,
 	openBrowser: (url: string) => void,
+	signal?: AbortSignal,
 ): Promise<TokenSet> {
 	if (!clientId) throw new Error("Client ID is not configured.");
 	const { verifier, challenge } = makePkce();
@@ -53,28 +55,35 @@ export async function interactiveLogin(
 	const { code, redirectUri } = await new Promise<{ code: string; redirectUri: string }>(
 		(resolve, reject) => {
 			const server = http.createServer((req, res) => {
+				// Any local process can reach this port, so only a request carrying
+				// this login's random state may settle it. Everything else gets an
+				// answer and the listener keeps waiting for Google's redirect.
+				let url: URL;
 				try {
-					const url = new URL(req.url ?? "/", "http://127.0.0.1");
-					if (url.pathname !== "/") {
-						res.writeHead(404);
-						res.end();
-						return;
-					}
-					const returnedState = url.searchParams.get("state");
-					const err = url.searchParams.get("error");
-					const code = url.searchParams.get("code");
-
+					url = new URL(req.url ?? "/", "http://127.0.0.1");
+				} catch {
+					res.writeHead(400);
+					res.end();
+					return;
+				}
+				if (url.pathname !== "/") {
+					res.writeHead(404);
+					res.end();
+					return;
+				}
+				if (url.searchParams.get("state") !== state) {
+					res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+					res.end(htmlPage("Login failed", "This request does not belong to the current sign-in."));
+					return;
+				}
+				const err = url.searchParams.get("error");
+				const code = url.searchParams.get("code");
+				try {
 					res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 					if (err) {
 						res.end(htmlPage("Login failed", url.searchParams.get("error_description") || err));
 						cleanup();
 						reject(new Error(`${err}: ${url.searchParams.get("error_description") ?? ""}`));
-						return;
-					}
-					if (returnedState !== state) {
-						res.end(htmlPage("Login failed", "State mismatch — possible CSRF. Try again."));
-						cleanup();
-						reject(new Error("OAuth state mismatch."));
 						return;
 					}
 					if (!code) {
@@ -108,6 +117,15 @@ export async function interactiveLogin(
 				window.clearTimeout(timeout);
 				reject(e instanceof Error ? e : new Error(String(e)));
 			});
+
+			signal?.addEventListener(
+				"abort",
+				() => {
+					cleanup();
+					reject(new Error("Sign-in cancelled."));
+				},
+				{ once: true },
+			);
 
 			// Bind to a random free port on loopback only.
 			server.listen(0, "127.0.0.1", () => {
@@ -159,6 +177,27 @@ export async function refreshAccessToken(
 	// Google does not return the refresh token on a refresh; preserve the stored one.
 	if (!tokens.refreshToken) tokens.refreshToken = refreshToken;
 	return tokens;
+}
+
+/**
+ * Revokes the grant behind a refresh token at Google, so a copy of the token
+ * left in a backup or an old data.json stops working. Google answers 400
+ * invalid_token when it is already revoked or expired, which is fine here.
+ */
+export async function revokeToken(token: string): Promise<void> {
+	const resp = await withTimeout(
+		requestUrl({
+			url: `${REVOKE_ENDPOINT}?${new URLSearchParams({ token }).toString()}`,
+			method: "POST",
+			contentType: "application/x-www-form-urlencoded",
+			throw: false,
+		}),
+		30_000,
+		"Revoke endpoint",
+	);
+	if (resp.status !== 200 && resp.status !== 400) {
+		throw new Error(`Revoke endpoint returned ${resp.status}`);
+	}
 }
 
 async function exchange(body: URLSearchParams): Promise<TokenSet> {

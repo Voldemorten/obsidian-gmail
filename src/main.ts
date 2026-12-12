@@ -24,6 +24,8 @@ export default class GmailMailboxPlugin extends Plugin {
 	private stopAll = false;
 	private statusEl: HTMLElement | null = null;
 	private timer: number | null = null;
+	/** Set on unload. Work this instance started must not save over a re-enabled instance's data.json. */
+	private unloaded = false;
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
@@ -87,7 +89,12 @@ export default class GmailMailboxPlugin extends Plugin {
 	}
 
 	onunload(): void {
+		this.unloaded = true;
 		if (this.timer !== null) window.clearInterval(this.timer);
+		for (const ctx of this.contexts) {
+			ctx.sync.requestCancel();
+			ctx.gmail.cancelLogin();
+		}
 	}
 
 	get isSyncing(): boolean {
@@ -142,6 +149,8 @@ export default class GmailMailboxPlugin extends Plugin {
 
 	/** Syncs every connected account in turn, then shows one merged summary. */
 	async runSync(silent = false): Promise<void> {
+		// The startup timeout is not tied to unload; a disabled plugin must not sync.
+		if (this.unloaded) return;
 		const ready = this.contexts.filter((c) => c.gmail.isAuthenticated);
 		if (!ready.length) {
 			if (!silent) new Notice("Gmail Mailbox: no account connected. Open settings to connect.");
@@ -289,6 +298,7 @@ export default class GmailMailboxPlugin extends Plugin {
 	}
 
 	async saveSettings(): Promise<void> {
+		if (this.unloaded) return;
 		await this.saveData(this.settings);
 	}
 }

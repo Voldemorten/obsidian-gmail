@@ -1,7 +1,8 @@
-import { App, normalizePath, TFile, TFolder } from "obsidian";
+import { execFile } from "child_process";
+import { App, FileSystemAdapter, normalizePath, Platform, TFile, TFolder } from "obsidian";
 import TurndownService from "turndown";
 import { AccountSettings, CalEvent, MailMessage, Person, ThreadEntry, ThreadMessageRef } from "./types";
-import { log } from "./log";
+import { log, logError } from "./log";
 
 const turndown = new TurndownService({
 	headingStyle: "atx",
@@ -10,6 +11,29 @@ const turndown = new TurndownService({
 });
 // Drop noisy signature/style cruft.
 turndown.remove(["style", "script"]);
+
+// Converting HTML runs on Obsidian's main thread. The build makes turndown's
+// known quadratic steps linear (scripts/linear-turndown.mjs); the cap bounds
+// what is left, chiefly Chromium's own parser on deeply nested HTML (2.6 s at
+// 128 KB). 102 KB is where Gmail's web view clips a message, so senders
+// already keep their HTML under it.
+const MAX_HTML_CHARS = 102_000;
+// Nested quotes and lists re-prefix every inner line, so a small crafted body
+// can expand to a note of many MB.
+const MAX_MARKDOWN_CHARS = 10 * MAX_HTML_CHARS;
+
+export function htmlToMarkdown(html: string, fallback: string): string {
+	const plain = (why: string) => `*(${why}; showing the plain-text part.)*\n\n${fallback.trim()}`;
+	if (html.length > MAX_HTML_CHARS) return plain(`HTML body over ${MAX_HTML_CHARS / 1000} KB`);
+	try {
+		const md = turndown.turndown(html);
+		return md.length > MAX_MARKDOWN_CHARS ? plain("HTML body expands to an oversized note") : md;
+	} catch (e) {
+		// Deeply nested HTML overflows turndown's recursion; keep the note.
+		log("HTML conversion failed; using the plain-text part:", e);
+		return plain("HTML body could not be converted");
+	}
+}
 
 export class NoteWriter {
 	constructor(private app: App, private account: AccountSettings) {}
@@ -101,6 +125,16 @@ export class NoteWriter {
 		}
 	}
 
+	/** Trashes the folder writeAttachment made for a message, if present. */
+	async deleteAttachments(vaultSubfolder: string, messageId: string): Promise<void> {
+		const dir = normalizePath(`${this.root}/${vaultSubfolder}/_attachments/${shortId(messageId)}`);
+		const f = this.app.vault.getAbstractFileByPath(dir);
+		if (f instanceof TFolder) {
+			await this.app.fileManager.trashFile(f);
+			log("Trashed removed message attachments:", dir);
+		}
+	}
+
 	/**
 	 * Writes (or overwrites) a meeting note. `relatedNotes` are vault-relative
 	 * paths of email notes to cross-link. Returns the note path.
@@ -147,9 +181,8 @@ export class NoteWriter {
 			? `${ev.startIso.slice(0, 10)} (all day)`
 			: `${fmtLocal(ev.startIso)} – ${fmtLocal(ev.endIso)}`;
 
-		const bodyMd = looksHtml(ev.description ?? "")
-			? turndown.turndown(ev.description ?? "")
-			: (ev.description ?? "").trim();
+		const description = ev.description ?? "";
+		const bodyMd = looksHtml(description) ? htmlToMarkdown(description, description) : description.trim();
 
 		const lines: string[] = [
 			yaml(fm),
@@ -193,7 +226,7 @@ export class NoteWriter {
 		};
 
 		let bodyMd = "";
-		if (msg.bodyHtml) bodyMd = turndown.turndown(msg.bodyHtml);
+		if (msg.bodyHtml) bodyMd = htmlToMarkdown(msg.bodyHtml, msg.bodyText || msg.snippet || "");
 		else bodyMd = (msg.bodyText || msg.snippet || "").trim();
 
 		const toLine = msg.to.map(personDisplay).join(", ") || "—";
@@ -268,6 +301,8 @@ export class NoteWriter {
 		const path = normalizePath(`${dir}/${sanitizeFileName(name)}`);
 		if (!this.app.vault.getAbstractFileByPath(path)) {
 			await this.app.vault.createBinary(path, bytes);
+			const adapter = this.app.vault.adapter;
+			if (Platform.isMacOS && adapter instanceof FileSystemAdapter) markQuarantined(adapter.getFullPath(path));
 		}
 		return path;
 	}
@@ -283,8 +318,10 @@ function personDisplay(p: Person): string {
 	return p.email || p.name || "Unknown";
 }
 
-function looksHtml(s: string): boolean {
-	return /<[a-z][\s\S]*>/i.test(s);
+export function looksHtml(s: string): boolean {
+	// Linear on purpose: /<[a-z][\s\S]*>/ backtracks quadratically on "<a<a<a...".
+	const open = s.search(/<[a-z]/i);
+	return open >= 0 && s.indexOf(">", open) > open;
 }
 
 /** Formats a UTC ISO string as a local, human-readable datetime. */
@@ -310,11 +347,29 @@ function slug(s: string): string {
 		.trim();
 }
 
-function sanitizeFileName(s: string): string {
-	return s.replace(/[\\/:*?"<>|]/g, "_").slice(0, 120) || "attachment";
+export function sanitizeFileName(s: string): string {
+	// Control and format characters (U+202E and friends) can disguise the real
+	// extension in Finder; "." and ".." would name a folder, not a file.
+	const clean = s.replace(/[\\/:*?"<>|\p{Cc}\p{Cf}]/gu, "_").replace(/^\.{1,2}$/, "_");
+	if (clean.length <= 120) return clean || "attachment";
+	// Truncate the stem, not the extension, so the file keeps its real type.
+	const dot = clean.lastIndexOf(".");
+	const ext = dot > 0 && clean.length - dot <= 16 ? clean.slice(dot) : "";
+	return clean.slice(0, 120 - ext.length) + ext;
 }
 
-function shortId(id: string): string {
+/**
+ * Sets the mark Mail and browsers put on downloaded files, so macOS warns and
+ * Gatekeeper checks before a stranger's attachment opens from the vault.
+ */
+function markQuarantined(fullPath: string): void {
+	const value = `0081;${Math.floor(Date.now() / 1000).toString(16)};Gmail Mailbox;`;
+	execFile("/usr/bin/xattr", ["-w", "com.apple.quarantine", value, fullPath], (err) => {
+		if (err) logError("Could not mark attachment as downloaded:", fullPath, err);
+	});
+}
+
+export function shortId(id: string): string {
 	// FNV-1a 32-bit hash of the FULL id → base36. Hashing the whole id (rather
 	// than a suffix slice) yields a stable, collision-resistant filename token.
 	let h = 0x811c9dc5;
@@ -353,12 +408,13 @@ function yaml(obj: Record<string, unknown>): string {
 	return lines.join("\n");
 }
 
-function yamlScalar(v: unknown): string {
+export function yamlScalar(v: unknown): string {
 	if (typeof v === "boolean" || typeof v === "number") return String(v);
-	const s = String(v ?? "");
-	if (s === "") return '""';
-	if (/[:#[\]{}",&*!|>'%@`]/.test(s) || /^\s|\s$/.test(s)) {
-		return `"${s.replace(/"/g, '\\"')}"`;
-	}
-	return s;
+	// Sender text is untrusted, so always double-quote. A JSON string is a valid
+	// YAML double-quoted scalar; also escape what JSON leaves raw but YAML
+	// rejects (DEL, C1) or reads as a line break (U+2028/2029).
+	return JSON.stringify(String(v ?? "")).replace(
+		/[\u007f-\u009f\u2028\u2029\ufffe\uffff]/g,
+		(c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"),
+	);
 }

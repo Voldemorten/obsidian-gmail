@@ -1,5 +1,5 @@
 import { GmailClient, GmailError } from "./gmail";
-import { NoteWriter } from "./notes";
+import { NoteWriter, shortId } from "./notes";
 import {
 	AccountSettings,
 	CalEvent,
@@ -179,6 +179,7 @@ export class SyncEngine {
 					info(`History cursor expired for "${vaultSubfolder}"; re-enumerating from scratch.`);
 					delete this.account.historyIds[labelId];
 					({ addIds, newHistoryId } = await this.fullEnumerate(labelId, cutoff, vaultSubfolder, shouldCancel));
+					removeIds = this.unlistedIds(mapping, vaultSubfolder, new Set(addIds), cutoff);
 				} else {
 					throw e;
 				}
@@ -189,7 +190,7 @@ export class SyncEngine {
 
 		// Process removals first (cheap, no network).
 		for (const id of removeIds) {
-			if (this.removeMessage(id, touchedThreadKeys)) report.removed++;
+			if (await this.removeMessage(id, vaultSubfolder, touchedThreadKeys)) report.removed++;
 		}
 
 		// Fetch + write each added/changed message.
@@ -396,19 +397,20 @@ export class SyncEngine {
 		attachments: { attachmentId: string; filename: string; size: number }[],
 		report: SyncReport,
 	): Promise<void> {
-		try {
-			const limit = this.account.maxAttachmentMB * 1024 * 1024;
-			for (const a of attachments) {
-				if (!a.attachmentId) continue;
-				if (limit > 0 && a.size > limit) {
-					log(`Skipping oversized attachment ${a.filename} (${a.size} bytes).`);
-					continue;
-				}
+		const limit = this.account.maxAttachmentMB * 1024 * 1024;
+		for (const a of attachments) {
+			if (!a.attachmentId) continue;
+			if (limit > 0 && a.size > limit) {
+				log(`Skipping oversized attachment ${a.filename} (${a.size} bytes).`);
+				continue;
+			}
+			// One failed attachment must not drop the rest of the message's.
+			try {
 				const bytes = await this.gmail.getAttachment(messageId, a.attachmentId);
 				await this.notes.writeAttachment(vaultSubfolder, messageId, a.filename, bytes);
+			} catch (e) {
+				report.errors.push(`Attachment "${a.filename}" of "${messageId}": ${(e as Error).message}`);
 			}
-		} catch (e) {
-			report.errors.push(`Attachments for "${messageId}": ${(e as Error).message}`);
 		}
 	}
 
@@ -446,18 +448,50 @@ export class SyncEngine {
 		touched.add(key);
 	}
 
-	private removeMessage(id: string, touched: Set<string>): boolean {
+	/**
+	 * Removes a message's note and attachments from one label's folder. Only
+	 * that folder: another synced label may still hold the message. Trashes
+	 * before dropping the ref, so a failed trash is retried on the next sync.
+	 */
+	private async removeMessage(id: string, vaultSubfolder: string, touched: Set<string>): Promise<boolean> {
 		for (const [key, t] of Object.entries(this.account.threads)) {
+			if (t.vaultSubfolder !== vaultSubfolder) continue;
 			const idx = t.messages.findIndex((m) => m.id === id);
-			if (idx >= 0) {
-				const [ref] = t.messages.splice(idx, 1);
-				void this.notes.deleteMessageNote(ref.notePath);
-				touched.add(key);
-				if (t.messages.length === 0) delete this.account.threads[key];
-				return true;
-			}
+			if (idx < 0) continue;
+			await this.notes.deleteMessageNote(t.messages[idx].notePath);
+			// Attachment folders are named by a 32-bit hash; keep one that another message still uses.
+			const dir = shortId(id);
+			const shared = this.threadsForSubfolder(vaultSubfolder).some((x) =>
+				x.messages.some((m) => m.id !== id && shortId(m.id) === dir),
+			);
+			if (!shared) await this.notes.deleteAttachments(vaultSubfolder, id);
+			t.messages.splice(idx, 1);
+			touched.add(key);
+			if (t.messages.length === 0) delete this.account.threads[key];
+			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * After a full listing replaces an expired history cursor, the messages that
+	 * left the label in the gap are the folder's refs Gmail no longer lists.
+	 * Gmail reads after: as midnight Pacific, so a ref dated (UTC) on or before
+	 * the cutoff day may be missing only because of that filter; those stay. A folder
+	 * another label (enabled or not) writes into is skipped: its refs are not all ours.
+	 */
+	private unlistedIds(mapping: LabelMapping, vaultSubfolder: string, listed: Set<string>, cutoff: string | null): string[] {
+		const shared = this.account.labels.some(
+			(m) => m !== mapping && vaultSubfolderFor(m) === vaultSubfolder,
+		);
+		if (shared) return [];
+		const ids: string[] = [];
+		for (const t of this.threadsForSubfolder(vaultSubfolder)) {
+			for (const m of t.messages) {
+				if (!listed.has(m.id) && !(cutoff && m.receivedIso.slice(0, 10) <= cutoff)) ids.push(m.id);
+			}
+		}
+		return ids;
 	}
 
 	private threadsForSubfolder(vaultSubfolder: string): ThreadEntry[] {

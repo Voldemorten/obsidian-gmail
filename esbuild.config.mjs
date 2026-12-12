@@ -1,6 +1,7 @@
 import esbuild from "esbuild";
 import process from "process";
 import { builtinModules } from "module";
+import { linearTurndown } from "./scripts/linear-turndown.mjs";
 
 const prod = process.argv[2] === "production";
 
@@ -37,6 +38,7 @@ const ctx = await esbuild.context({
   treeShaking: true,
   outfile: "main.js",
   minify: prod,
+  plugins: [linearTurndown],
 });
 
 if (prod) {

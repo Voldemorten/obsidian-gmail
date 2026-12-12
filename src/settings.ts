@@ -2,6 +2,9 @@ import { App, PluginSettingTab, Setting, Notice } from "obsidian";
 import type GmailMailboxPlugin from "./main";
 import { AccountSettings, LabelMapping, normalizeAccount } from "./types";
 
+const REVOKE_FAILED =
+	"Gmail Mailbox: Google did not confirm revoking access. Remove it at myaccount.google.com/permissions.";
+
 export class GmailMailboxSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: GmailMailboxPlugin) {
 		super(app, plugin);
@@ -181,6 +184,8 @@ export class GmailMailboxSettingTab extends PluginSettingTab {
 							new Notice("Gmail Mailbox: wait for the running sync to finish.");
 							return;
 						}
+						const revoked = (await ctx?.gmail.logout()) ?? true;
+						if (!revoked) new Notice(REVOKE_FAILED);
 						s.accounts.splice(idx, 1);
 						// The UI (and sync loop) assume at least one account exists.
 						if (!s.accounts.length) s.accounts.push(normalizeAccount({}));
@@ -230,10 +235,11 @@ export class GmailMailboxSettingTab extends PluginSettingTab {
 					.setIcon("log-out")
 					.setTooltip("Disconnect")
 					.onClick(async () => {
-						await ctx?.gmail.logout();
+						const revoked = (await ctx?.gmail.logout()) ?? true;
 						account.emailAddress = null;
 						await this.plugin.saveSettings();
 						new Notice(`Disconnected ${account.displayName}.`);
+						if (!revoked) new Notice(REVOKE_FAILED);
 						this.display();
 					}),
 			);
